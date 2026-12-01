@@ -1,0 +1,15 @@
+{% load static %}
+<!doctype html><html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{% block title %}Cheremo Worship Centre{% endblock %}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{% static 'css/site.css' %}">
+</head><body>
+<header class="site-header"><a class="brand" href="{% url 'home' %}"><span class="brand-mark">✦</span><span>CHEREMO <small>WORSHIP CENTRE</small></span></a>
+<button class="menu-toggle" onclick="document.querySelector('.nav').classList.toggle('open')">☰</button>
+<nav class="nav"><a href="{% url 'home' %}">Home</a><a href="{% url 'about' %}">About</a><a href="{% url 'branches' %}">Branches</a><a href="{% url 'events' %}">Events</a><a href="{% url 'sermons' %}">Sermons</a><a href="{% url 'gallery' %}">Gallery</a><a href="{% url 'watch_live' %}">Watch Live</a><a href="{% url 'give' %}">Give</a>
+{% if user.is_authenticated %}<a class="nav-cta" href="{% url 'dashboard' %}">My Portal</a><form method="post" action="{% url 'logout' %}" class="logout-form">{% csrf_token %}<button>Log out</button></form>{% else %}<a class="nav-cta" href="{% url 'login' %}">Member Login</a>{% endif %}</nav></header>
+{% if messages %}<div class="messages">{% for message in messages %}<div class="message">{{ message }}</div>{% endfor %}</div>{% endif %}
+<main>{% block content %}{% endblock %}</main>
+<footer class="footer"><div><a class="brand footer-brand" href="{% url 'home' %}">✦ CHEREMO WORSHIP CENTRE</a><p>A place to belong. A faith to grow.</p></div><div><b>Explore</b><a href="{% url 'events' %}">Events</a><a href="{% url 'sermons' %}">Sermons</a><a href="{% url 'prayer_request' %}">Prayer request</a></div><div><b>Connect</b><a href="{% url 'branches' %}">Our branches</a><a href="{% url 'contact' %}">Contact us</a><a href="{% url 'give' %}">Give</a></div><p class="copyright">© {% now "Y" %} Cheremo Worship Centre. All rights reserved.</p></footer>
+<script src="{% static 'js/site.js' %}"></script></body></html>

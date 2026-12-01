@@ -1,0 +1,1 @@
+{% extends "base.html" %}{% block content %}<section class="page-hero compact"><h1>My attendance</h1></section><section class="section narrow">{% for r in records %}<div class="list-row"><b>{{ r.service_name }}</b><span>{{ r.attended_on }} · {{ r.branch }}</span></div>{% empty %}<p>No attendance records are available yet.</p>{% endfor %}</section>{% endblock %}
