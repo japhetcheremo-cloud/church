@@ -21,5 +21,5 @@ urlpatterns = [
     path("my-giving/", views.my_giving, name="my_giving"),
     path("meetings/", views.meetings, name="meetings"),
     path("media/upload/", views.upload_media, name="upload_media"),
-    path("payments/mpesa/callback/", views.mpesa_callback, name="mpesa_callback"),
+    path("payments/payhero/callback/", views.mpesa_callback, name="payhero_callback"),
 ]

@@ -1,5 +1,7 @@
 import json
 from decimal import Decimal, InvalidOperation
+from uuid import uuid4
+from django.db import transaction
 from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
@@ -11,7 +13,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from .models import *
 from .forms import SignupForm, PrayerForm, MediaForm
-from .mpesa import stk_push
+from .payhero import stk_push, get_transaction_status
 
 def home(request):
     slides = HeroSlide.objects.filter(is_active=True)
@@ -128,50 +130,116 @@ def upload_media(request):
 def give(request):
     branches = Branch.objects.filter(is_active=True)
     if request.method == "POST":
+        payment = None
         try:
             amount = Decimal(request.POST.get("amount", "0"))
-            if amount <= 0: raise InvalidOperation()
+            if amount <= 0 or amount != amount.to_integral_value():
+                raise InvalidOperation()
             branch = Branch.objects.get(pk=request.POST.get("branch"))
             phone = request.POST.get("phone", "").strip()
-            response = stk_push(phone, amount)
+            external_reference = f"CHEREMO-{uuid4().hex[:16].upper()}"
+
+            # Create the local record first so every PayHero request has a
+            # matching transaction record in this application.
             payment = MpesaPayment.objects.create(
-                user=request.user if request.user.is_authenticated else None, branch=branch, phone=phone, amount=amount,
-                checkout_request_id=response.get("CheckoutRequestID"),
-                merchant_request_id=response.get("MerchantRequestID"),
-                status="pending", result_description=response.get("CustomerMessage","")
+                user=request.user,
+                branch=branch,
+                phone=phone,
+                amount=amount,
+                external_reference=external_reference,
+                status="initiated",
+                result_description="Sending payment request to PayHero.",
             )
-            messages.success(request, response.get("CustomerMessage", "Check your phone to complete payment."))
+            response = stk_push(
+                phone,
+                amount,
+                external_reference,
+                customer_name=request.user.get_full_name() or request.user.username,
+            )
+            payment.checkout_request_id = response.get("CheckoutRequestID", "")
+            payment.merchant_request_id = response.get("reference", "")
+            payment.status = "pending"
+            payment.result_description = "STK Push sent. Complete the prompt on your phone."
+            payment.save(update_fields=[
+                "checkout_request_id", "merchant_request_id", "status", "result_description"
+            ])
+            messages.success(request, "M-Pesa prompt sent. Enter your PIN on your phone to complete your contribution.")
             return redirect("give")
         except (ValueError, InvalidOperation, Branch.DoesNotExist) as exc:
+            if payment and payment.status == "initiated":
+                payment.status = "failed"
+                payment.result_description = str(exc)
+                payment.save(update_fields=["status", "result_description"])
             messages.error(request, str(exc))
         except Exception as exc:
-            messages.error(request, f"M-Pesa request could not be started: {exc}")
+            if payment and payment.status == "initiated":
+                payment.status = "failed"
+                payment.result_description = "Payment request could not be started."
+                payment.save(update_fields=["status", "result_description"])
+            messages.error(request, f"PayHero payment request could not be started: {exc}")
     return render(request, "core/give.html", {"branches": branches})
+
 
 @csrf_exempt
 def mpesa_callback(request):
-    if request.method != "POST": return HttpResponseBadRequest("POST required")
+    """Receive PayHero callback and verify successful transactions with PayHero."""
+    if request.method != "POST":
+        return HttpResponseBadRequest("POST required")
+
     try:
         data = json.loads(request.body.decode("utf-8"))
-        body = data["Body"]["stkCallback"]
-        checkout_id = body.get("CheckoutRequestID")
-        payment = MpesaPayment.objects.get(checkout_request_id=checkout_id)
-        payment.result_description = body.get("ResultDesc", "")
-        if body.get("ResultCode") == 0:
-            metadata = {x["Name"]: x.get("Value") for x in body.get("CallbackMetadata", {}).get("Item", [])}
-            receipt = metadata.get("MpesaReceiptNumber", "")
-            payment.receipt_number = str(receipt)
-            payment.status = "paid"
-            payment.save()
-            if receipt and not Contribution.objects.filter(reference=str(receipt)).exists():
-                Contribution.objects.create(
-                    reference=str(receipt), branch=payment.branch, member=payment.user,
-                    category="donation", amount=payment.amount, method="mpesa",
-                    recorded_by=payment.user, notes="Verified M-Pesa online giving"
-                )
+        result = data.get("response") or {}
+        external_reference = result.get("ExternalReference")
+        checkout_id = result.get("CheckoutRequestID")
+        payment = None
+        if external_reference:
+            payment = MpesaPayment.objects.filter(external_reference=external_reference).first()
+        if payment is None and checkout_id:
+            payment = MpesaPayment.objects.filter(checkout_request_id=checkout_id).first()
+        if payment is None:
+            return JsonResponse({"status": "ignored", "message": "Unknown payment reference"}, status=200)
+
+        # A callback alone is not treated as proof of payment. Confirm the
+        # transaction directly against PayHero before crediting the church.
+        callback_success = (
+            str(result.get("Status", "")).lower() == "success"
+            and str(result.get("ResultCode", "")) == "0"
+        )
+        if callback_success:
+            verified = get_transaction_status(payment.merchant_request_id)
+            if str(verified.get("status", "")).upper() != "SUCCESS":
+                return JsonResponse({"status": "pending", "message": "Awaiting PayHero confirmation"}, status=200)
+
+            receipt = str(result.get("MpesaReceiptNumber") or verified.get("provider_reference") or "")
+            with transaction.atomic():
+                locked_payment = MpesaPayment.objects.select_for_update().get(pk=payment.pk)
+                if locked_payment.status != "paid":
+                    locked_payment.receipt_number = receipt
+                    locked_payment.status = "paid"
+                    locked_payment.result_description = result.get("ResultDesc", "Payment confirmed by PayHero.")
+                    locked_payment.save(update_fields=["receipt_number", "status", "result_description"])
+                    if receipt and not Contribution.objects.filter(reference=receipt).exists():
+                        Contribution.objects.create(
+                            reference=receipt,
+                            branch=locked_payment.branch,
+                            member=locked_payment.user,
+                            category="donation",
+                            amount=locked_payment.amount,
+                            method="mpesa",
+                            recorded_by=locked_payment.user,
+                            notes="Verified M-Pesa online giving via PayHero",
+                        )
         else:
-            payment.status = "failed"
-            payment.save()
-        return JsonResponse({"ResultCode": 0, "ResultDesc": "Accepted"})
+            # Do not downgrade an already-confirmed payment on a duplicate or
+            # late failure notification.
+            if payment.status != "paid":
+                payment.status = "failed"
+                payment.result_description = result.get("ResultDesc", "PayHero reported an unsuccessful payment.")
+                payment.save(update_fields=["status", "result_description"])
+
+        return JsonResponse({"status": "ok"})
     except Exception:
-        return JsonResponse({"ResultCode": 0, "ResultDesc": "Callback received"})
+        # Return 200 to prevent endless webhook retries; the pending payment
+        # remains visible for reconciliation if PayHero could not be queried.
+        return JsonResponse({"status": "received"}, status=200)
+

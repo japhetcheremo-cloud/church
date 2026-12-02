@@ -164,6 +164,7 @@ class MpesaPayment(models.Model):
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     checkout_request_id = models.CharField(max_length=100, blank=True, unique=True, null=True)
     merchant_request_id = models.CharField(max_length=100, blank=True)
+    external_reference = models.CharField(max_length=100, blank=True, unique=True, null=True)
     receipt_number = models.CharField(max_length=40, blank=True)
     status = models.CharField(max_length=15, choices=STATUS, default="initiated")
     result_description = models.TextField(blank=True)
